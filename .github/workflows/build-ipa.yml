@@ -1,0 +1,75 @@
+name: Build Reloc IPA (macOS)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/build-ipa.yml"
+      - "project.yml"
+      - "Reloc/**"
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Restore optional MFi-v3 credentials from Secrets
+        env:
+          MFI_CERT_P7B_B64: ${{ secrets.MFI_CERT_P7B_B64 }}
+          MFI_IDENTITY_PK8_B64: ${{ secrets.MFI_IDENTITY_PK8_B64 }}
+        run: |
+          mkdir -p Reloc/Resources/MFi
+          if [ -n "$MFI_CERT_P7B_B64" ] && [ -n "$MFI_IDENTITY_PK8_B64" ]; then
+            echo "$MFI_CERT_P7B_B64" | base64 --decode > Reloc/Resources/MFi/certificate.p7b
+            echo "$MFI_IDENTITY_PK8_B64" | base64 --decode > Reloc/Resources/MFi/identity.pk8
+            echo "Restored MFi-v3 credentials from repository secrets."
+          else
+            echo "No MFi-v3 secrets configured; building without bundled MFi-v3 credentials."
+          fi
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build Release (unsigned iphoneos)
+        run: |
+          xcodebuild build \
+            -project Reloc.xcodeproj \
+            -scheme Reloc \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package unsigned IPA
+        run: |
+          rm -rf build/Payload build/Reloc.ipa
+          mkdir -p build/Payload
+          ditto build/DerivedData/Build/Products/Release-iphoneos/Reloc.app build/Payload/Reloc.app
+          (cd build && zip -qr Reloc.ipa Payload)
+          ls -lh build/Reloc.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reloc-unsigned-ipa
+          path: build/Reloc.ipa
+          if-no-files-found: error
+          retention-days: 30
